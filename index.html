@@ -15,6 +15,17 @@
   #count { font-size: 13px; opacity: .85; white-space: nowrap; }
   .popup b { font-size: 15px; }
   .popup div { margin-top: 3px; font-size: 13px; }
+  #near { background: #e63946; color: #fff; border: 0; border-radius: 6px; padding: 8px 12px; font-size: 14px; cursor: pointer; white-space: nowrap; }
+  #panel { position: absolute; left: 10px; bottom: 24px; width: 330px; max-width: calc(100% - 20px); max-height: 45%;
+           overflow-y: auto; background: #fff; color: #222; border-radius: 10px; box-shadow: 0 2px 12px rgba(0,0,0,.35);
+           padding: 10px 12px; z-index: 1000; font-size: 14px; }
+  #panel[hidden] { display: none; }
+  #panel h3 { margin: 0 0 6px; font-size: 15px; display: flex; justify-content: space-between; align-items: center; }
+  #panel h3 button { border: 0; background: none; font-size: 20px; cursor: pointer; line-height: 1; }
+  .item { padding: 8px 0; border-top: 1px solid #eee; cursor: pointer; }
+  .item .dist { font-weight: 700; color: #e63946; }
+  .item small { color: #555; display: block; margin-top: 2px; }
+  .item a { font-size: 13px; }
   @media (max-width: 700px) { #map { top: 96px; } }
 </style>
 </head>
@@ -24,9 +35,11 @@
   <label><input id="showers" type="checkbox"> Showers</label>
   <label><input id="parking" type="checkbox"> Parking 20+ spots</label>
   <label><input id="diesel" type="checkbox"> Diesel + DEF</label>
+  <button id="near">📍 Nearest truck stop</button>
   <span id="count"></span>
 </div>
 <div id="map"></div>
+<div id="panel" hidden></div>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
@@ -38,6 +51,8 @@ L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
 
 var layer = L.layerGroup().addTo(map);
 var allFeatures = [];
+var visible = [];
+var youMarker = null;
 
 function esc(s) {
   return String(s).replace(/[&<>"']/g, function (c) {
@@ -105,6 +120,7 @@ function render() {
   var onlyParking = document.getElementById('parking').checked;
   var onlyDiesel = document.getElementById('diesel').checked;
   layer.clearLayers();
+  visible = [];
   var count = 0;
   allFeatures.forEach(function (f) {
     var p = f.properties || {};
@@ -121,6 +137,7 @@ function render() {
     });
     m.bindPopup(function () { return popupHtml(p); });
     m.addTo(layer);
+    visible.push({ lat: c[1], lon: c[0], p: p, m: m });
     count++;
   });
   document.getElementById('count').textContent = count + ' truck stops';
@@ -137,6 +154,65 @@ fetch('truckstops.geojson')
   .catch(function () {
     document.getElementById('count').textContent = 'Could not load truckstops.geojson';
   });
+
+function haversineMi(lat1, lon1, lat2, lon2) {
+  var R = 3958.8, rad = Math.PI / 180;
+  var dLat = (lat2 - lat1) * rad, dLon = (lon2 - lon1) * rad;
+  var a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+          Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+  return 2 * R * Math.asin(Math.sqrt(a));
+}
+
+var panel = document.getElementById('panel');
+function showPanel(html) {
+  panel.innerHTML = '<h3><span>Nearest truck stops</span><button id="closePanel" title="Close">&times;</button></h3>' + html;
+  panel.hidden = false;
+  document.getElementById('closePanel').onclick = function () { panel.hidden = true; };
+}
+
+function showNearest(lat, lon) {
+  if (!visible.length) { showPanel('<div>No truck stop matches the current filters.</div>'); return; }
+  var list = visible.map(function (v) {
+    return { v: v, d: haversineMi(lat, lon, v.lat, v.lon) };
+  }).sort(function (a, b) { return a.d - b.d; }).slice(0, 5);
+
+  if (youMarker) map.removeLayer(youMarker);
+  youMarker = L.circleMarker([lat, lon], { radius: 8, color: '#0b3d91', weight: 3, fillColor: '#3a86ff', fillOpacity: 1 })
+    .addTo(map).bindTooltip('You are here');
+
+  var html = '';
+  list.forEach(function (it, i) {
+    var p = it.v.p;
+    var title = val(p, 'name') || val(p, 'brand') || 'Truck stop';
+    var where = [cityOf(p), stateOf(p)].filter(Boolean).join(', ');
+    var n = spots(p);
+    var km = it.d * 1.609344;
+    html += '<div class="item" data-i="' + i + '"><span class="dist">' + it.d.toFixed(1) + ' mi</span> (' + km.toFixed(1) + ' km) · <b>' + esc(title) + '</b>' +
+      '<small>' + esc(where) + (!isNaN(n) ? ' · ' + n + ' truck spots' : '') + '</small>' +
+      '<a href="https://www.google.com/maps/dir/?api=1&destination=' + it.v.lat + ',' + it.v.lon + '" target="_blank" rel="noopener">Directions</a></div>';
+  });
+  showPanel(html);
+  Array.prototype.forEach.call(panel.querySelectorAll('.item'), function (el) {
+    el.addEventListener('click', function (e) {
+      if (e.target.tagName === 'A') return;
+      var it = list[parseInt(el.getAttribute('data-i'), 10)];
+      map.setView([it.v.lat, it.v.lon], 12);
+      it.v.m.openPopup();
+    });
+  });
+  var first = list[0].v;
+  map.fitBounds([[lat, lon], [first.lat, first.lon]], { padding: [60, 60], maxZoom: 12 });
+}
+
+document.getElementById('near').addEventListener('click', function () {
+  if (!navigator.geolocation) { showPanel('<div>Your browser cannot give your location.</div>'); return; }
+  showPanel('<div>Finding your position...</div>');
+  navigator.geolocation.getCurrentPosition(
+    function (pos) { showNearest(pos.coords.latitude, pos.coords.longitude); },
+    function () { showPanel('<div>Location not available. Allow location access for this site in your browser, then try again.</div>'); },
+    { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 }
+  );
+});
 
 var timer;
 document.getElementById('search').addEventListener('input', function () {
