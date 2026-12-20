@@ -8,19 +8,22 @@
 <style>
   html, body { height: 100%; margin: 0; font-family: system-ui, Arial, sans-serif; }
   #map { position: absolute; top: 56px; bottom: 0; left: 0; right: 0; }
-  #bar { position: absolute; top: 0; left: 0; right: 0; height: 56px; background: #1d3557; color: #fff;
-         display: flex; align-items: center; gap: 12px; padding: 0 12px; box-sizing: border-box; z-index: 1000; }
-  #bar input[type=text] { flex: 1; min-width: 80px; max-width: 320px; padding: 8px; border-radius: 6px; border: 0; font-size: 15px; }
+  #bar { position: absolute; top: 0; left: 0; right: 0; min-height: 56px; background: #1d3557; color: #fff;
+         display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; padding: 6px 12px; box-sizing: border-box; z-index: 1000; }
+  #bar input[type=text] { flex: 1; min-width: 140px; max-width: 300px; padding: 8px; border-radius: 6px; border: 0; font-size: 15px; }
   #bar label { font-size: 14px; white-space: nowrap; }
   #count { font-size: 13px; opacity: .85; white-space: nowrap; }
   .popup b { font-size: 15px; }
   .popup div { margin-top: 3px; font-size: 13px; }
+  @media (max-width: 700px) { #map { top: 96px; } }
 </style>
 </head>
 <body>
 <div id="bar">
-  <input id="search" type="text" placeholder="Search a truck stop (name, brand, city)...">
-  <label><input id="showers" type="checkbox"> Showers only</label>
+  <input id="search" type="text" placeholder="Search (name, brand, city, state)...">
+  <label><input id="showers" type="checkbox"> Showers</label>
+  <label><input id="parking" type="checkbox"> Parking 20+ spots</label>
+  <label><input id="diesel" type="checkbox"> Diesel + DEF</label>
   <span id="count"></span>
 </div>
 <div id="map"></div>
@@ -33,7 +36,7 @@ L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
   attribution: '&copy; OpenStreetMap contributors'
 }).addTo(map);
 
-var cluster = L.layerGroup().addTo(map);
+var layer = L.layerGroup().addTo(map);
 var allFeatures = [];
 
 function esc(s) {
@@ -45,21 +48,51 @@ function val(p, k) {
   var v = p[k];
   return (v === null || v === undefined || v === '') ? '' : String(v);
 }
-function hasShower(p) {
-  var v = val(p, 'shower').toLowerCase();
+function isYes(p, k) {
+  var v = val(p, k).toLowerCase();
   return v !== '' && v !== 'no';
 }
+function spots(p) {
+  var a = parseInt(val(p, 'number_of_spots'), 10);
+  if (!isNaN(a)) return a;
+  var b = parseInt(val(p, 'capacity:hgv'), 10);
+  return isNaN(b) ? NaN : b;
+}
+function hasDiesel(p) { return isYes(p, 'fuel:HGV_diesel') || isYes(p, 'fuel:diesel'); }
+function hasDEF(p) { return isYes(p, 'fuel:DEF'); }
+function stateOf(p) { return val(p, 'state') || val(p, 'addr:state'); }
+function cityOf(p) { return val(p, 'municipality') || val(p, 'addr:city'); }
+
 function popupHtml(p) {
   var name = val(p, 'name') || val(p, 'brand') || 'Truck stop';
   var h = '<div class="popup"><b>' + esc(name) + '</b>';
   var brand = val(p, 'brand'), op = val(p, 'operator');
   if (brand && brand !== name) h += '<div>Brand: ' + esc(brand) + '</div>';
   if (op && op !== name && op !== brand) h += '<div>Operator: ' + esc(op) + '</div>';
-  var city = val(p, 'addr:city'), st = val(p, 'addr:state');
+  var city = cityOf(p), st = stateOf(p);
   if (city || st) h += '<div>' + esc([city, st].filter(Boolean).join(', ')) + '</div>';
   if (val(p, 'opening_hours')) h += '<div>Hours: ' + esc(val(p, 'opening_hours')) + '</div>';
+
+  var n = spots(p);
+  if (!isNaN(n)) h += '<div>Truck parking: <b>' + n + ' spots</b></div>';
+  else if (val(p, 'parking:hgv')) h += '<div>Truck parking: ' + esc(val(p, 'parking:hgv')) + '</div>';
+  else if (val(p, 'capacity')) h += '<div>Capacity: ' + esc(val(p, 'capacity')) + '</div>';
+
   if (val(p, 'shower')) h += '<div>Showers: ' + esc(val(p, 'shower')) + '</div>';
-  if (val(p, 'capacity')) h += '<div>Capacity: ' + esc(val(p, 'capacity')) + '</div>';
+  if (val(p, 'toilets')) h += '<div>Toilets: ' + esc(val(p, 'toilets')) + '</div>';
+
+  var fuel = [];
+  if (isYes(p, 'fuel:HGV_diesel')) fuel.push('Truck diesel');
+  else if (isYes(p, 'fuel:diesel')) fuel.push('Diesel');
+  if (hasDEF(p)) fuel.push('DEF');
+  if (fuel.length) h += '<div>Fuel: ' + esc(fuel.join(', ')) + '</div>';
+
+  var extra = [];
+  if (isYes(p, 'car_wash')) extra.push('Car wash');
+  if (isYes(p, 'internet_access')) extra.push('Internet');
+  if (isYes(p, 'payment:fleet_card')) extra.push('Fleet cards');
+  if (extra.length) h += '<div>' + esc(extra.join(' · ')) + '</div>';
+
   if (val(p, 'phone')) h += '<div>Phone: ' + esc(val(p, 'phone')) + '</div>';
   var w = val(p, 'website');
   if (/^https?:\/\//i.test(w)) h += '<div><a href="' + esc(w) + '" target="_blank" rel="noopener">Website</a></div>';
@@ -69,24 +102,28 @@ function popupHtml(p) {
 function render() {
   var q = document.getElementById('search').value.trim().toLowerCase();
   var onlyShowers = document.getElementById('showers').checked;
-  cluster.clearLayers();
-  var markers = [];
+  var onlyParking = document.getElementById('parking').checked;
+  var onlyDiesel = document.getElementById('diesel').checked;
+  layer.clearLayers();
+  var count = 0;
   allFeatures.forEach(function (f) {
     var p = f.properties || {};
-    if (onlyShowers && !hasShower(p)) return;
+    if (onlyShowers && !isYes(p, 'shower')) return;
+    if (onlyParking) { var n = spots(p); if (isNaN(n) || n < 20) return; }
+    if (onlyDiesel && !(hasDiesel(p) && hasDEF(p))) return;
     if (q) {
-      var hay = [val(p, 'name'), val(p, 'brand'), val(p, 'operator'), val(p, 'addr:city'), val(p, 'addr:state')].join(' ').toLowerCase();
+      var hay = [val(p, 'name'), val(p, 'brand'), val(p, 'operator'), cityOf(p), stateOf(p)].join(' ').toLowerCase();
       if (hay.indexOf(q) === -1) return;
     }
     var c = f.geometry.coordinates;
     var m = L.circleMarker([c[1], c[0]], {
       radius: 4, color: '#7b2cbf', weight: 1, fillColor: '#9d4edd', fillOpacity: 0.85
     });
-    m.bindPopup(popupHtml(p));
-    markers.push(m);
+    m.bindPopup(function () { return popupHtml(p); });
+    m.addTo(layer);
+    count++;
   });
-  markers.forEach(function (m) { m.addTo(cluster); });
-  document.getElementById('count').textContent = markers.length + ' truck stops';
+  document.getElementById('count').textContent = count + ' truck stops';
 }
 
 fetch('truckstops.geojson')
@@ -106,7 +143,9 @@ document.getElementById('search').addEventListener('input', function () {
   clearTimeout(timer);
   timer = setTimeout(render, 250);
 });
-document.getElementById('showers').addEventListener('change', render);
+['showers', 'parking', 'diesel'].forEach(function (id) {
+  document.getElementById(id).addEventListener('change', render);
+});
 </script>
 </body>
 </html>
